@@ -25,3 +25,26 @@ at the path already used by Kata. The build summary reports the published Kata
 extension digest and the kernel's SHA-256 read back from that image. These are
 artifact checks, not proof that a particular host and Kata lease can boot an
 L2 VM.
+
+## Restricted PID-only procfs canary
+
+The production Kata 3.32.0 recipe stays on 6.18.35. The artifact-only
+build uses the same Kata configuration fragments with pinned upstream
+Linux 7.2.15. It contains [restricted procfs visibility handling](https://github.com/torvalds/linux/commit/05dab768fc2dc7eb9b827201bb39bb5be54bce49),
+including the credential check for process network entries and refusal to
+change the subset on reconfigure. It does not backport the VFS change by itself
+or change guest security configuration, Kata userspace, or any RuntimeClass.
+
+The **Kata restricted procfs canary ELF** workflow produces only the x86_64
+ELF, config, hashes, and source/release identity as an Actions artifact. It
+neither publishes an installer nor deploys anything. Match the GitHub run SHA,
+SHA256SUMS, and guest release 7.2.15-kata-restricted-procfs before recording
+any boot evidence.
+
+Boot it only through a separate handler on an isolated DE-1 worker, with the
+existing Kata userspace and the same Restricted PSA, seccomp profile, parent
+proc masks, credentials and network restrictions as the verifier profile.
+Require process-local /proc/self/exe and namespace links, absent parent PIDs
+and global proc entries, denied full procfs and mount escalation, and the
+full 10/10 offline verifier receipt with a non-setuid launcher that never
+falls back to parent/full procfs. This build alone cannot qualify Gate #1.
