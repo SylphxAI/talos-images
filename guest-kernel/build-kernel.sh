@@ -24,9 +24,22 @@ src=$work/src
 
 KATA_VERSION=3.32.0
 KATA_SHA256=722a022d873e6742788eca9f6ed74e8b7c4f70ffe4713144bd2e91fc3db620d0
-KERNEL_VERSION=6.18.35
+KATA_KERNEL_VERSION=6.18.35
+KERNEL_VERSION=$KATA_KERNEL_VERSION
 KERNEL_SHA256=f78602932219125e211c5f5bfd84edcfd4ec5ce88fc944f8248413f665bef236
 CONFIG_VERSION=197
+
+# This profile only produces a guest ELF for isolated qualification; the
+# native and stock installer builds use the release kernel by default.
+profile=${GUEST_KERNEL_PROFILE:-kata}
+case "$profile" in
+  kata) ;;
+  restricted-procfs)
+    KERNEL_VERSION=7.2.15
+    KERNEL_SHA256=d0f6b1d7324c937ccaeb5c4ca7084bfcf71db2edb3e2d3a31f0ad83a681809ab
+    ;;
+  *) echo "unknown guest kernel profile: $profile" >&2; exit 2 ;;
+esac
 
 kata_tree() { echo "$src/kata-containers-$KATA_VERSION"; }
 kernel_tree() { echo "$src/kata-linux-$KERNEL_VERSION-$CONFIG_VERSION"; }
@@ -155,7 +168,7 @@ setup() {
   kata=$(kata_tree)
   found_kernel=$(sed -n 's/^    version: "v\{0,1\}\([0-9.]*\)".*/\1/p' "$kata/versions.yaml" | head -1)
   found_config=$(tr -d '[:space:]' < "$kata/tools/packaging/kernel/kata_config_version")
-  [ "$found_kernel" = "$KERNEL_VERSION" ] || { echo "kernel pin $KERNEL_VERSION but source says $found_kernel" >&2; exit 1; }
+  [ "$found_kernel" = "$KATA_KERNEL_VERSION" ] || { echo "Kata kernel pin $KATA_KERNEL_VERSION but source says $found_kernel" >&2; exit 1; }
   [ "$found_config" = "$CONFIG_VERSION" ] || { echo "config pin $CONFIG_VERSION but source says $found_config" >&2; exit 1; }
 
   local major builder
@@ -168,6 +181,13 @@ setup() {
   printf '%s  %s\n' "$KERNEL_SHA256" "linux-$KERNEL_VERSION.tar.xz" > "$src/linux-$KERNEL_VERSION.tar.xz.sha256"
 
   builder=$kata/tools/packaging/kernel/build-kernel.sh
+  if [ "$profile" = restricted-procfs ]; then
+    # Kata requires an explicit patch-set entry for any unlisted series.
+    # The canary consumes upstream stable without local VFS changes.
+    local patches=$kata/tools/packaging/kernel/patches/7.2.x
+    mkdir -p "$patches"
+    touch "$patches/no_patches.txt"
+  fi
   local tree
   tree=$(kernel_tree)
   # Force a fresh tree so Kata reapplies its patches and stock fragments.
@@ -179,6 +199,9 @@ setup() {
   KCONFIG_CONFIG=.config scripts/kconfig/merge_config.sh -r -n .config.generated \
     "$root/guest-kernel/qos.conf" "$root/guest-kernel/nested-kvm.conf" >"$work/merge.log" 2>&1 || {
     echo "config merge failed:" >&2; tail -20 "$work/merge.log" >&2; exit 1; }
+  if [ "$profile" = restricted-procfs ]; then
+    scripts/config --set-str LOCALVERSION -kata-restricted-procfs --disable LOCALVERSION_AUTO
+  fi
   make olddefconfig
   verify_config
 }
@@ -201,6 +224,19 @@ verify_config() {
   if ! grep -qx '# CONFIG_MODULES is not set' "$config"; then
     echo "guest kernel must be built without module support" >&2
     missing=1
+  fi
+  if [ "$profile" = restricted-procfs ]; then
+    for option in CONFIG_PROC_FS CONFIG_NAMESPACES CONFIG_USER_NS CONFIG_PID_NS \
+                  CONFIG_NET_NS CONFIG_SECCOMP CONFIG_SECCOMP_FILTER; do
+      if ! grep -qx "$option=y" "$config"; then
+        echo "not built in: $option" >&2
+        missing=1
+      fi
+    done
+    if ! grep -qx 'CONFIG_LOCALVERSION="-kata-restricted-procfs"' "$config"; then
+      echo "canary release suffix missing" >&2
+      missing=1
+    fi
   fi
   [ "$missing" = 0 ]
   echo "guest kernel config has QoS, KVM (AMD and Intel) with IRQCHIP/PIT, and vhost-net built in"
@@ -248,6 +284,16 @@ build() {
   [ -f "$tree/vmlinux" ]
 }
 
+canary_release() {
+  [ "$profile" = restricted-procfs ] || { echo "not a canary build" >&2; exit 1; }
+  local tree release
+  tree=$(kernel_tree)
+  release=$(cat "$tree/include/config/kernel.release")
+  [ "$release" = "$KERNEL_VERSION-kata-restricted-procfs" ] || {
+    echo "unexpected canary guest release: $release" >&2; exit 1; }
+  printf '%s\n' "$release"
+}
+
 package() {
   local tree out
   tree=$(kernel_tree)
@@ -260,8 +306,9 @@ package() {
 case ${1:-} in
   setup) setup ;;
   verify) verify_config; symbols ;;
+  canary-release) canary_release ;;
   build) build ;;
   symbols) symbols "${2:-}" ;;
   package) package ;;
-  *) echo "usage: $0 setup|build|verify|symbols [vmlinux]|package" >&2; exit 2 ;;
+  *) echo "usage: $0 setup|build|verify|symbols [vmlinux]|package|canary-release" >&2; exit 2 ;;
 esac

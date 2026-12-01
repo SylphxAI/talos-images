@@ -1,0 +1,54 @@
+name: Kata restricted procfs canary ELF
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/kata-restricted-procfs.yml'
+      - 'guest-kernel/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GUEST_KERNEL_PROFILE: restricted-procfs
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bc bison build-essential ed flex libelf-dev libssl-dev
+      - name: Build and verify the canary ELF
+        run: |
+          set -euo pipefail
+          export WORK_DIR="$RUNNER_TEMP/restricted-procfs"
+          bash guest-kernel/build-kernel.sh setup
+          bash guest-kernel/build-kernel.sh build
+          release=$(bash guest-kernel/build-kernel.sh canary-release)
+          bash guest-kernel/build-kernel.sh verify
+          archive=$(bash guest-kernel/build-kernel.sh package)
+          out="$RUNNER_TEMP/kata-procfs-elf"
+          mkdir "$out"
+          tar -xOf "$archive" vmlinux > "$out/vmlinux.container"
+          tar -xOf "$archive" .config > "$out/kernel.config"
+          (
+            cd "$out"
+            readelf -h vmlinux.container | grep -Eq 'Machine: +Advanced Micro Devices X86-64$'
+            readelf -h vmlinux.container | grep -Eq 'Type: +EXEC '
+            sha256sum vmlinux.container kernel.config > SHA256SUMS
+            printf 'source_revision=%s\nkernel_release=%s\n' "$GITHUB_SHA" "$release" > BUILD
+            cat BUILD SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+          )
+      - name: Upload qualification-only artifact (not a Talos installer)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kata-restricted-procfs-elf-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kata-procfs-elf
+          if-no-files-found: error
+          retention-days: 7

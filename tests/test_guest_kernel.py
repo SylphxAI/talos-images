@@ -61,7 +61,7 @@ class GuestKernelTest(unittest.TestCase):
 
     def test_kernel_and_kata_versions_are_pinned(self):
         self.assertEqual(pin("KATA_VERSION"), "3.32.0")
-        self.assertEqual(pin("KERNEL_VERSION"), "6.18.35")
+        self.assertEqual(pin("KATA_KERNEL_VERSION"), "6.18.35")
         self.assertEqual(pin("CONFIG_VERSION"), "197")
         self.assertEqual(len(pin("KATA_SHA256")), 64)
         self.assertEqual(len(pin("KERNEL_SHA256")), 64)
@@ -75,7 +75,7 @@ class GuestKernelTest(unittest.TestCase):
 
     def test_verify_requires_config_and_built_in_registration(self):
         with tempfile.TemporaryDirectory() as scratch:
-            path = pathlib.Path(scratch) / "src" / f"kata-linux-{pin('KERNEL_VERSION')}-{pin('CONFIG_VERSION')}"
+            path = pathlib.Path(scratch) / "src" / f"kata-linux-{pin('KATA_KERNEL_VERSION')}-{pin('CONFIG_VERSION')}"
             path.mkdir(parents=True)
             config = path / ".config"
             good_config = "# CONFIG_MODULES is not set\n" + "".join(
@@ -120,6 +120,37 @@ class GuestKernelTest(unittest.TestCase):
                     result = verify()
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(f"vmlinux does not define {name}", result.stderr)
+
+    def test_canary_refuses_missing_procfs_capabilities_and_wrong_release(self):
+        required = {"CONFIG_PROC_FS", "CONFIG_NAMESPACES", "CONFIG_USER_NS", "CONFIG_PID_NS",
+                    "CONFIG_NET_NS", "CONFIG_SECCOMP", "CONFIG_SECCOMP_FILTER"}
+        with tempfile.TemporaryDirectory() as scratch:
+            env = {"WORK_DIR": scratch, "GUEST_KERNEL_PROFILE": "restricted-procfs"}
+            path = pathlib.Path(scratch) / "src" / "kata-linux-7.2.15-197"
+            path.mkdir(parents=True)
+            config = path / ".config"
+            values = NEEDED.keys() | ALSO.keys() | NESTED | DEPENDENCIES | required
+            good = ('# CONFIG_MODULES is not set\nCONFIG_LOCALVERSION="-kata-restricted-procfs"\n'
+                    + "".join(f"{option}=y\n" for option in sorted(values)))
+
+            def run(command, profile=env):
+                return subprocess.run(["bash", BUILDER, command], text=True, capture_output=True,
+                                      env=profile)
+
+            for option in required:
+                with self.subTest(option=option):
+                    config.write_text(good.replace(f"{option}=y", f"# {option} is not set"))
+                    self.assertIn(f"not built in: {option}", run("verify").stderr)
+            config.write_text(good.replace("-kata-restricted-procfs", "-standard"))
+            self.assertIn("canary release suffix missing", run("verify").stderr)
+
+            release = path / "include/config/kernel.release"
+            release.parent.mkdir(parents=True)
+            release.write_text("7.2.15\n")
+            self.assertNotEqual(run("canary-release").returncode, 0)
+            release.write_text("7.2.15-kata-restricted-procfs\n")
+            self.assertEqual(run("canary-release").stdout.strip(), "7.2.15-kata-restricted-procfs")
+            self.assertNotEqual(run("canary-release", {"WORK_DIR": scratch}).returncode, 0)
 
     def test_published_kata_extension_uses_the_verified_kernel(self):
         dockerfile = (ROOT / "host-memory" / "Dockerfile").read_text()
