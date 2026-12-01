@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -52,3 +52,34 @@ jobs:
           path: ${{ runner.temp }}/kata-procfs-elf
           if-no-files-found: error
           retention-days: 7
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'SylphxAI/talos-images'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install pinned image reader and installer inspection tools
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/google/go-containerregistry/releases/download/v0.20.3/go-containerregistry_Linux_x86_64.tar.gz -o "$RUNNER_TEMP/crane.tgz"
+          printf '%s  %s\n' 36c67a932f489b3f2724b64af90b599a8ef2aa7b004872597373c0ad694dc059 "$RUNNER_TEMP/crane.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP" crane
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml squashfs-tools zstd
+      - name: Publish and pull-verify the isolated DE-1 installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-restricted-procfs.sh
