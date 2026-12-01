@@ -54,3 +54,48 @@ class StockNestedInitrdTest(unittest.TestCase):
                             initrd(b"stock rootfs", layers, self.entry("3.sqsh", b"unknown extension"))):
                 with self.subTest(payload=payload[:20]), self.assertRaises(ValueError):
                     extract(payload, io.BytesIO(), expected, True)
+
+
+class RestrictedProcfsUKITest(unittest.TestCase):
+    def test_requires_both_exact_embedded_guests(self):
+        import hashlib
+        import tempfile
+        from unittest.mock import patch
+
+        verify = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+                                    "scripts/verify-restricted-procfs-uki.py"))["verify"]
+        checks = verify.__globals__["checks"]
+        osrel, initrd = b'VERSION_ID="v1.14.1"\0\0', b"compressed initrd"
+        table = {b".osrel": [(0, len(osrel))], b".initrd": [(len(osrel), len(initrd))]}
+        ordinary = "usr/local/share/kata-containers/vmlinux.container"
+        canary = "usr/local/share/kata-containers/vmlinux.procfs-72.container"
+        images = {ordinary: b"stock guest", canary: b"canary guest"}
+        good = tuple(hashlib.sha256(images[p]).hexdigest() for p in (ordinary, canary))
+
+        def decompress(args, *, input, stdout, check):
+            self.assertEqual((args, input, check), (["zstd", "-dc"], initrd, True))
+            stdout.write(b"initrd")
+            stdout.flush()
+
+        def squashfs(data, layer, extensions):
+            self.assertEqual(data[:], b"initrd")
+            self.assertEqual(extensions, {"kata-containers": "3.32.0", "stargz-snapshotter": "v0.18.2"})
+            layer.write(b"fake squashfs")
+
+        def read_elf(args):
+            self.assertEqual(args[:2], ["unsquashfs", "-cat"])
+            self.assertEqual(Path(args[2]).read_bytes(), b"fake squashfs")
+            return images[args[3]]
+
+        with tempfile.TemporaryDirectory() as work, patch.dict(checks["uki_checks"], sections=lambda _: table), \
+             patch.dict(checks, extract_kata=squashfs), patch("subprocess.run", side_effect=decompress), \
+             patch("subprocess.check_output", side_effect=read_elf) as read:
+            uki = Path(work) / "installer.efi"
+            uki.write_bytes(osrel + initrd)
+            verify(uki, *good, canary)
+            self.assertEqual([call.args[0][-1] for call in read.call_args_list], [ordinary, canary])
+            for i, path in enumerate((ordinary, canary)):
+                expected = list(good)
+                expected[i] = "0" * 64
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, "embedded ELF mismatch"):
+                    verify(uki, *expected, canary)
