@@ -1,13 +1,17 @@
 # Guest kernel
 
 The x86_64 kernel that Kata build leases boot comes from the pinned Kata source
-and config in `build-kernel.sh`, with two local fragments:
+and config in `build-kernel.sh`, with local fragments:
 
 - `qos.conf` builds in the `prio`, `htb`, `netem` and `flower` traffic-control options
   used by the etcd peer shaper.
 - `nested-kvm.conf` builds in AMD and Intel KVM and vhost-net. The guest can
   create its own `/dev/kvm` when its VMM exposes SVM or VMX. This does not pass
   through the host's KVM device or change device permissions in workloads.
+- `proc-children.conf` exposes read-only direct child PIDs at
+  `/proc/<pid>/task/<tid>/children` for process-tree cleanup. It only requires
+  `PROC_FS`, not `EXPERT` or `CHECKPOINT_RESTORE`. It uses the proc mount's PID
+  namespace and existing procfs access checks; it does not change isolation policy.
 
 Kata disables kernel modules, so these settings must be built in. The recipe
 checks the Kata and Linux source hashes and uses the upstream Kata config and
@@ -17,7 +21,7 @@ vendored as a fallback for build leases without system packages.
 ```bash
 guest-kernel/build-kernel.sh setup   # merge fragments and check the resulting .config
 guest-kernel/build-kernel.sh build   # compile vmlinux
-guest-kernel/build-kernel.sh verify  # check .config and linked vmlinux initcalls
+guest-kernel/build-kernel.sh verify  # check .config and linked vmlinux symbols
 ```
 
 On main pushes the Talos build installs this verified ELF as `vmlinux.container`
