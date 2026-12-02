@@ -12,6 +12,7 @@ BUILDER = ROOT / "guest-kernel" / "build-kernel.sh"
 SCRIPT = BUILDER.read_text()
 FRAGMENT = (ROOT / "guest-kernel" / "qos.conf").read_text()
 NESTED_FRAGMENT = (ROOT / "guest-kernel" / "nested-kvm.conf").read_text()
+PROC_CHILDREN_FRAGMENT = (ROOT / "guest-kernel" / "proc-children.conf").read_text()
 VENDOR = ROOT / "guest-kernel" / "vendor"
 
 # What infra/addons/cp-etcd-qos/manifests/qos.sh asks tc for.
@@ -27,7 +28,7 @@ ALSO = {"CONFIG_NET_CLS_ACT": "actions", "CONFIG_NET_ACT_GACT": "generic action"
 NESTED = {"CONFIG_VIRTUALIZATION", "CONFIG_KVM", "CONFIG_KVM_IOAPIC", "CONFIG_KVM_AMD",
           "CONFIG_KVM_INTEL", "CONFIG_VHOST_MENU", "CONFIG_VHOST_NET"}
 DEPENDENCIES = {"CONFIG_KVM_X86", "CONFIG_VHOST", "CONFIG_TUN", "CONFIG_HIGH_RES_TIMERS",
-                "CONFIG_PREEMPT_NOTIFIERS"}
+                "CONFIG_PREEMPT_NOTIFIERS", "CONFIG_PROC_FS", "CONFIG_PROC_CHILDREN"}
 INITCALLS = (
     "sch_prio__0_433_prio_module_init6", "sch_htb__1_2165_htb_module_init6",
     "sch_netem__2_1382_netem_module_init6", "cls_flower__3_3869_cls_fl_init6",
@@ -35,6 +36,7 @@ INITCALLS = (
     "kvm_intel__6_1073_vt_init6", "vhost_net__7_1882_vhost_net_init6",
 )
 IRQCHIP_PIT_SYMBOLS = ("kvm_pic_init", "kvm_ioapic_init", "kvm_create_pit")
+PROC_CHILDREN_SYMBOL = "proc_tid_children_operations"
 
 
 def pin(name):
@@ -69,9 +71,16 @@ class GuestKernelTest(unittest.TestCase):
     def test_nested_fragment_only_requests_the_required_built_ins(self):
         settings = [line for line in NESTED_FRAGMENT.splitlines() if line and not line.startswith("#")]
         self.assertCountEqual(settings, [f"{option}=y" for option in NESTED])
+
+    def test_proc_children_fragment_requests_only_the_read_only_interface(self):
+        settings = [line for line in PROC_CHILDREN_FRAGMENT.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(settings, ["CONFIG_PROC_CHILDREN=y"])
+
+    def test_setup_merges_local_fragments(self):
         merge = re.search(r"merge_config.sh[^\n]*\\\n[^\n]*", SCRIPT)
         self.assertIsNotNone(merge)
-        self.assertIn('"$root/guest-kernel/qos.conf" "$root/guest-kernel/nested-kvm.conf"', merge.group())
+        for name in ("qos.conf", "nested-kvm.conf", "proc-children.conf"):
+            self.assertIn(f'"$root/guest-kernel/{name}"', merge.group())
 
     def test_verify_requires_config_and_built_in_registration(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -83,7 +92,8 @@ class GuestKernelTest(unittest.TestCase):
             )
             config.write_text(good_config)
 
-            def write_elf(initcalls=INITCALLS, text_symbols=IRQCHIP_PIT_SYMBOLS, data_symbols=()):
+            def write_elf(initcalls=INITCALLS, text_symbols=IRQCHIP_PIT_SYMBOLS,
+                          data_symbols=(PROC_CHILDREN_SYMBOL,)):
                 asm = ".text\n" + "".join(f"__initcall__kmod_{name}: .byte 0\n" for name in initcalls)
                 asm += "".join(f"{name}: .byte 0\n" for name in text_symbols)
                 asm += ".data\n" + "".join(f"{name}: .byte 0\n" for name in data_symbols)
@@ -98,7 +108,10 @@ class GuestKernelTest(unittest.TestCase):
             result = verify()
             self.assertEqual(result.returncode, 0, result.stderr)
             for option, bad in (("CONFIG_KVM_INTEL", "CONFIG_KVM_INTEL=m"),
-                                ("CONFIG_KVM_IOAPIC", "# CONFIG_KVM_IOAPIC is not set")):
+                                ("CONFIG_KVM_IOAPIC", "# CONFIG_KVM_IOAPIC is not set"),
+                                ("CONFIG_PROC_CHILDREN", "# CONFIG_PROC_CHILDREN is not set"),
+                                ("CONFIG_PROC_CHILDREN", ""),
+                                ("CONFIG_PROC_FS", "# CONFIG_PROC_FS is not set")):
                 with self.subTest(option=option):
                     config.write_text(good_config.replace(f"{option}=y", bad))
                     result = verify()
@@ -120,6 +133,12 @@ class GuestKernelTest(unittest.TestCase):
                     result = verify()
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(f"vmlinux does not define {name}", result.stderr)
+            # A near match, or the right name in .text, is not the procfs object.
+            write_elf(text_symbols=IRQCHIP_PIT_SYMBOLS + (PROC_CHILDREN_SYMBOL,),
+                      data_symbols=(PROC_CHILDREN_SYMBOL + "_wrong",))
+            result = verify()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"vmlinux does not define {PROC_CHILDREN_SYMBOL}", result.stderr)
 
     def test_canary_refuses_missing_procfs_capabilities_and_wrong_release(self):
         required = {"CONFIG_PROC_FS", "CONFIG_NAMESPACES", "CONFIG_USER_NS", "CONFIG_PID_NS",

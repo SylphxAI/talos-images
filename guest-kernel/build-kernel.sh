@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Build and verify the Kata guest kernel with traffic control and nested KVM.
+# Build and verify the Kata guest kernel with traffic control, nested KVM and procfs children.
 #
 # The recipe is Kata's own (tools/packaging/kernel/build-kernel.sh at the
 # release named by KATA_VERSION): the same kernel version, the same fragment
-# merge, the same `make oldconfig`, the same `make`. The local qos.conf and
-# nested-kvm.conf fragments are merged last so they override stock defaults.
+# merge, the same `make oldconfig`, the same `make`. Local fragments are
+# merged last so they override stock defaults.
 #
 # Everything is pinned. The Kata source archive and the kernel tarball are
 # checked against recorded sha256 sums, and the script refuses to run unless
@@ -197,7 +197,8 @@ setup() {
   cd "$tree"
   # The local fragments override the stock "is not set" entries.
   KCONFIG_CONFIG=.config scripts/kconfig/merge_config.sh -r -n .config.generated \
-    "$root/guest-kernel/qos.conf" "$root/guest-kernel/nested-kvm.conf" >"$work/merge.log" 2>&1 || {
+    "$root/guest-kernel/qos.conf" "$root/guest-kernel/nested-kvm.conf" "$root/guest-kernel/proc-children.conf" \
+    >"$work/merge.log" 2>&1 || {
     echo "config merge failed:" >&2; tail -20 "$work/merge.log" >&2; exit 1; }
   if [ "$profile" = restricted-procfs ]; then
     scripts/config --set-str LOCALVERSION -kata-restricted-procfs --disable LOCALVERSION_AUTO
@@ -215,7 +216,8 @@ verify_config() {
                 CONFIG_NET_CLS_ACT CONFIG_NET_ACT_GACT CONFIG_NET_CLS_FLOWER \
                 CONFIG_VIRTUALIZATION CONFIG_KVM CONFIG_KVM_X86 CONFIG_KVM_IOAPIC \
                 CONFIG_KVM_AMD CONFIG_KVM_INTEL CONFIG_VHOST_MENU CONFIG_VHOST \
-                CONFIG_VHOST_NET CONFIG_TUN CONFIG_HIGH_RES_TIMERS CONFIG_PREEMPT_NOTIFIERS; do
+                CONFIG_VHOST_NET CONFIG_TUN CONFIG_HIGH_RES_TIMERS CONFIG_PREEMPT_NOTIFIERS \
+                CONFIG_PROC_FS CONFIG_PROC_CHILDREN; do
     if ! grep -qx "$option=y" "$config"; then
       echo "not built in: $option" >&2
       missing=1
@@ -226,7 +228,7 @@ verify_config() {
     missing=1
   fi
   if [ "$profile" = restricted-procfs ]; then
-    for option in CONFIG_PROC_FS CONFIG_NAMESPACES CONFIG_USER_NS CONFIG_PID_NS \
+    for option in CONFIG_NAMESPACES CONFIG_USER_NS CONFIG_PID_NS \
                   CONFIG_NET_NS CONFIG_SECCOMP CONFIG_SECCOMP_FILTER; do
       if ! grep -qx "$option=y" "$config"; then
         echo "not built in: $option" >&2
@@ -239,7 +241,7 @@ verify_config() {
     fi
   fi
   [ "$missing" = 0 ]
-  echo "guest kernel config has QoS, KVM (AMD and Intel) with IRQCHIP/PIT, and vhost-net built in"
+  echo "guest kernel config has QoS, KVM (AMD and Intel) with IRQCHIP/PIT, vhost-net, and procfs children built in"
 }
 
 symbols() {
@@ -248,7 +250,8 @@ symbols() {
   # Linux 6.18 names built-in device initcalls after their module and entry
   # point. The counter and source line vary; Intel's vt_init calls vmx_init.
   names=$(nm --defined-only --format=posix "$vmlinux" |
-    awk '$1 ~ /^__initcall__/ || ($1 ~ /^kvm_/ && $2 ~ /^[Tt]$/) {print $1}')
+    awk '$1 ~ /^__initcall__/ || ($1 ~ /^kvm_/ && $2 ~ /^[Tt]$/) ||
+         ($1 == "proc_tid_children_operations" && $2 ~ /^[RrDd]$/) {print $1}')
   for entry in sch_prio:prio_module_init sch_htb:htb_module_init \
                sch_netem:netem_module_init cls_flower:cls_fl_init \
                kvm:kvm_x86_init kvm_amd:svm_init kvm_intel:vt_init vhost_net:vhost_net_init; do
@@ -267,6 +270,12 @@ symbols() {
       missing=1
     fi
   done
+  # The per-thread file table registers children, not a separate initcall.
+  # The file-operations object is linked only with PROC_CHILDREN.
+  if ! grep -Fx proc_tid_children_operations <<< "$names"; then
+    echo "vmlinux does not define proc_tid_children_operations" >&2
+    missing=1
+  fi
   [ "$missing" = 0 ]
 }
 
