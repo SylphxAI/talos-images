@@ -26,7 +26,7 @@ NEEDED = {
 # installs the generic action. Both have to be built in with it.
 ALSO = {"CONFIG_NET_CLS_ACT": "actions", "CONFIG_NET_ACT_GACT": "generic action"}
 NESTED = {"CONFIG_VIRTUALIZATION", "CONFIG_KVM", "CONFIG_KVM_IOAPIC", "CONFIG_KVM_AMD",
-          "CONFIG_KVM_INTEL", "CONFIG_VHOST_MENU", "CONFIG_VHOST_NET"}
+          "CONFIG_KVM_INTEL", "CONFIG_VHOST_MENU", "CONFIG_VHOST_NET", "CONFIG_SCHED_CORE"}
 DEPENDENCIES = {"CONFIG_KVM_X86", "CONFIG_VHOST", "CONFIG_TUN", "CONFIG_HIGH_RES_TIMERS",
                 "CONFIG_PREEMPT_NOTIFIERS", "CONFIG_PROC_FS", "CONFIG_PROC_CHILDREN"}
 INITCALLS = (
@@ -36,6 +36,8 @@ INITCALLS = (
     "kvm_intel__6_1073_vt_init6", "vhost_net__7_1882_vhost_net_init6",
 )
 IRQCHIP_PIT_SYMBOLS = ("kvm_pic_init", "kvm_ioapic_init", "kvm_create_pit")
+SCHED_CORE_SYMBOL = "sched_core_share_pid"
+TEXT_SYMBOLS = IRQCHIP_PIT_SYMBOLS + (SCHED_CORE_SYMBOL,)
 PROC_CHILDREN_SYMBOL = "proc_tid_children_operations"
 
 
@@ -92,7 +94,7 @@ class GuestKernelTest(unittest.TestCase):
             )
             config.write_text(good_config)
 
-            def write_elf(initcalls=INITCALLS, text_symbols=IRQCHIP_PIT_SYMBOLS,
+            def write_elf(initcalls=INITCALLS, text_symbols=TEXT_SYMBOLS,
                           data_symbols=(PROC_CHILDREN_SYMBOL,)):
                 asm = ".text\n" + "".join(f"__initcall__kmod_{name}: .byte 0\n" for name in initcalls)
                 asm += "".join(f"{name}: .byte 0\n" for name in text_symbols)
@@ -107,7 +109,10 @@ class GuestKernelTest(unittest.TestCase):
             write_elf()
             result = verify()
             self.assertEqual(result.returncode, 0, result.stderr)
-            for option, bad in (("CONFIG_KVM_INTEL", "CONFIG_KVM_INTEL=m"),
+            digest = hashlib.sha256((path / "vmlinux").read_bytes()).hexdigest()
+            self.assertIn(f"{digest} (CONFIG_SCHED_CORE=y; {SCHED_CORE_SYMBOL})", result.stdout)
+            for option, bad in (("CONFIG_SCHED_CORE", "# CONFIG_SCHED_CORE is not set"),
+                                ("CONFIG_KVM_INTEL", "CONFIG_KVM_INTEL=m"),
                                 ("CONFIG_KVM_IOAPIC", "# CONFIG_KVM_IOAPIC is not set"),
                                 ("CONFIG_PROC_CHILDREN", "# CONFIG_PROC_CHILDREN is not set"),
                                 ("CONFIG_PROC_CHILDREN", ""),
@@ -125,16 +130,16 @@ class GuestKernelTest(unittest.TestCase):
                     result = verify()
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(f"vmlinux does not register {name.split('__')[0]}", result.stderr)
-            for name in IRQCHIP_PIT_SYMBOLS:
+            for name in TEXT_SYMBOLS:
                 with self.subTest(symbol=name):
                     # Near matches and exact names outside .text are not implementations.
-                    write_elf(text_symbols=[x if x != name else x + "_wrong" for x in IRQCHIP_PIT_SYMBOLS],
+                    write_elf(text_symbols=[x if x != name else x + "_wrong" for x in TEXT_SYMBOLS],
                               data_symbols=[name])
                     result = verify()
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(f"vmlinux does not define {name}", result.stderr)
             # A near match, or the right name in .text, is not the procfs object.
-            write_elf(text_symbols=IRQCHIP_PIT_SYMBOLS + (PROC_CHILDREN_SYMBOL,),
+            write_elf(text_symbols=TEXT_SYMBOLS + (PROC_CHILDREN_SYMBOL,),
                       data_symbols=(PROC_CHILDREN_SYMBOL + "_wrong",))
             result = verify()
             self.assertNotEqual(result.returncode, 0)
