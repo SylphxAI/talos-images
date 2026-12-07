@@ -217,7 +217,7 @@ verify_config() {
                 CONFIG_VIRTUALIZATION CONFIG_KVM CONFIG_KVM_X86 CONFIG_KVM_IOAPIC \
                 CONFIG_KVM_AMD CONFIG_KVM_INTEL CONFIG_VHOST_MENU CONFIG_VHOST \
                 CONFIG_VHOST_NET CONFIG_TUN CONFIG_HIGH_RES_TIMERS CONFIG_PREEMPT_NOTIFIERS \
-                CONFIG_PROC_FS CONFIG_PROC_CHILDREN; do
+                CONFIG_PROC_FS CONFIG_PROC_CHILDREN CONFIG_SCHED_CORE; do
     if ! grep -qx "$option=y" "$config"; then
       echo "not built in: $option" >&2
       missing=1
@@ -250,7 +250,7 @@ symbols() {
   # Linux 6.18 names built-in device initcalls after their module and entry
   # point. The counter and source line vary; Intel's vt_init calls vmx_init.
   names=$(nm --defined-only --format=posix "$vmlinux" |
-    awk '$1 ~ /^__initcall__/ || ($1 ~ /^kvm_/ && $2 ~ /^[Tt]$/) ||
+    awk '$1 ~ /^__initcall__/ || (($1 ~ /^kvm_/ || $1 == "sched_core_share_pid") && $2 ~ /^[Tt]$/) ||
          ($1 == "proc_tid_children_operations" && $2 ~ /^[RrDd]$/) {print $1}')
   for entry in sch_prio:prio_module_init sch_htb:htb_module_init \
                sch_netem:netem_module_init cls_flower:cls_fl_init \
@@ -270,6 +270,11 @@ symbols() {
       missing=1
     fi
   done
+  # The PR_SCHED_CORE prctl dispatches to this function only with SCHED_CORE.
+  if ! grep -Fx sched_core_share_pid <<< "$names"; then
+    echo "vmlinux does not define sched_core_share_pid" >&2
+    missing=1
+  fi
   # The per-thread file table registers children, not a separate initcall.
   # The file-operations object is linked only with PROC_CHILDREN.
   if ! grep -Fx proc_tid_children_operations <<< "$names"; then
@@ -277,6 +282,17 @@ symbols() {
     missing=1
   fi
   [ "$missing" = 0 ]
+}
+
+verify() {
+  local tree digest
+  tree=$(kernel_tree)
+  verify_config
+  symbols "$tree/vmlinux"
+  digest=$(sha256sum "$tree/vmlinux")
+  # Bind the resolved config assertion to the ELF copied into the OCI layer.
+  printf 'Verified guest ELF SHA-256: %s (%s; sched_core_share_pid)\n' \
+    "${digest%% *}" "$(grep -Fx CONFIG_SCHED_CORE=y "$tree/.config")"
 }
 
 build() {
@@ -314,7 +330,7 @@ package() {
 
 case ${1:-} in
   setup) setup ;;
-  verify) verify_config; symbols ;;
+  verify) verify ;;
   canary-release) canary_release ;;
   build) build ;;
   symbols) symbols "${2:-}" ;;
