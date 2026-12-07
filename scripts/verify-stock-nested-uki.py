@@ -74,6 +74,14 @@ def extract_kata(data, destination, expected, verify_stock_rootfs=False):
     return versions
 
 
+def verify_cmdlines(label, uki, table):
+    cmdlines = table.get(b".cmdline", [])
+    require(len(cmdlines) == 2, "expected default and reset-maintenance .cmdline sections")
+    for variant, (offset, size) in zip(("default", "reset-maintenance"), cmdlines):
+        cmdline = uki_checks["verify_cmdline"](uki[offset:offset + size])
+        print(f"{label} {variant} UKI .cmdline (kvm_amd.nested=1 count=1): {cmdline}")
+
+
 def verify(label, path, expected_hash, version):
     fr1 = version == "v1.14.2"
     with tempfile.TemporaryDirectory() as scratch:
@@ -87,11 +95,7 @@ def verify(label, path, expected_hash, version):
             osrel = uki[offset:offset + size].rstrip(b"\0").decode()
             require(f"VERSION_ID={version}" in osrel.splitlines() or
                     f'VERSION_ID="{version}"' in osrel.splitlines(), f"expected Talos {version} in .osrel")
-            cmdlines = table.get(b".cmdline", [])
-            require(len(cmdlines) == 2, "expected default and reset-maintenance .cmdline sections")
-            for variant, (offset, size) in zip(("default", "reset-maintenance"), cmdlines):
-                cmdline = uki_checks["verify_cmdline"](uki[offset:offset + size])
-                print(f"{label} {variant} UKI .cmdline (kvm_amd.nested=1 count=1): {cmdline}")
+            verify_cmdlines(label, uki, table)
             offset, size = table[b".initrd"][0]
             with compressed.open("wb") as output, memoryview(uki) as view:
                 output.write(view[offset:offset + size])

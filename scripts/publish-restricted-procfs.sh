@@ -7,13 +7,14 @@ proof=$(realpath -m "${2:?expected proof directory}")
 readonly TALOS_VERSION=v1.14.2
 readonly release=7.2.15-kata-restricted-procfs
 source "$root/scripts/stock-nested-profile.sh"
-base=$STOCK_NESTED_KATA_BASE
 repo=$STOCK_NESTED_REPO
+# Preserve the FR-1 diagnostic-matched #31 extension, not Factory Kata.
+readonly base="$repo@sha256:6c93e9eb0a4be192bafb7ff2603625170b2c1b09f58010c606aba34384323589"
 tag="$TALOS_VERSION-kata-stargz-gvisor-procfs-72-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 ordinary_path=usr/local/share/kata-containers/vmlinux.container
 path=usr/local/share/kata-containers/vmlinux.procfs-72.container
-# Read back independently from the pinned Sidero amd64 extension.
-ordinary=43701715ae2885f936bbe5c66a2de7c14dc51de7d19412d04833e4bbcf205bd0
+# Read back independently from the pinned #31 amd64 extension.
+readonly ordinary=eb665f9d86c66786567081303b1462912a06cb95ec4e9a66296541742e1db56e
 [[ "${GITHUB_SHA:?}" =~ ^[0-9a-f]{40}$ ]]
 scratch=$(mktemp -d "${RUNNER_TEMP:?}/kata-procfs-72.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
@@ -27,7 +28,7 @@ elf=$(sha256sum "$artifact/vmlinux.container" | cut -d' ' -f1)
 config=$(sha256sum "$artifact/kernel.config" | cut -d' ' -f1)
 crane export "$base" - | tar -xOf - "rootfs/$ordinary_path" > ordinary.elf
 printf '%s  %s\n' "$ordinary" ordinary.elf | sha256sum -c -
-# Append exactly one new file, leaving the full upstream Kata layer chain intact.
+# Append exactly one new file, leaving the full #31 Kata layer chain intact.
 install -D -m 0644 "$artifact/vmlinux.container" "layer/rootfs/$path"
 tar --format=gnu --owner=0 --group=0 --numeric-owner --mtime=@0 -C layer -cf addon.tar "rootfs/$path"
 extension_tag="$repo:kata-$tag"
@@ -47,6 +48,7 @@ mkdir installer
 sudo modprobe loop
 docker run --rm --privileged -v "$PWD/installer:/out" "$STOCK_NESTED_IMAGER" installer \
   --base-installer-image "$STOCK_NESTED_INSTALLER_BASE" \
+  --extra-kernel-arg kvm_amd.nested=1 \
   --system-extension-image "$extension" --system-extension-image "$STOCK_NESTED_STARGZ" \
   --system-extension-image "$STOCK_NESTED_GVISOR"
 uki=usr/install/amd64/vmlinuz.efi

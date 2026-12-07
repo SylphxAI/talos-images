@@ -59,6 +59,7 @@ def verify(uki_path, ordinary_hash, canary_hash, config):
             version = [line for line in osrel.splitlines() if line.startswith("VERSION_ID=")]
             require(version in ([f"VERSION_ID={VERSION}"], [f'VERSION_ID="{VERSION}"']),
                     f"expected Talos {VERSION}")
+            STOCK["verify_cmdlines"]("FR-1 canary installer", uki, sections)
             offset, size = sections[b".initrd"][0]
             with compressed.open("wb") as out, memoryview(uki) as view:
                 out.write(view[offset:offset + size])
