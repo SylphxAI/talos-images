@@ -67,6 +67,11 @@ class RestrictedProcfsUKITest(unittest.TestCase):
         checks = verify.__globals__["STOCK"]
         osrel, initrd = b'VERSION_ID="v1.14.2"\0\0', b"compressed initrd"
         table = {b".linux": [(0, 0)], b".osrel": [(0, len(osrel))], b".initrd": [(len(osrel), len(initrd))]}
+        default = b"quiet kvm_amd.nested=1\0"
+        maintenance = b"quiet kvm_amd.nested=1 reset\0"
+        cmdline_offset = len(osrel) + len(initrd)
+        table[b".cmdline"] = [(cmdline_offset, len(default)),
+                              (cmdline_offset + len(default), len(maintenance))]
         ordinary = "usr/local/share/kata-containers/vmlinux.container"
         canary = "usr/local/share/kata-containers/vmlinux.procfs-72.container"
         images = {ordinary: b"stock guest", canary: b"canary guest"}
@@ -94,7 +99,7 @@ class RestrictedProcfsUKITest(unittest.TestCase):
              patch.dict(checks, extract_kata=squashfs), patch("subprocess.run", side_effect=decompress), \
              patch.dict(verify.__globals__, verify_guest=lambda elf, _: self.assertEqual(elf.read_bytes(), images[canary])):
             uki = Path(work) / "installer.efi"
-            uki.write_bytes(osrel + initrd)
+            uki.write_bytes(osrel + initrd + default + maintenance)
             verify(uki, *good, canary)
             self.assertEqual(read, [ordinary, canary])
             for i, path in enumerate((ordinary, canary)):
@@ -102,6 +107,11 @@ class RestrictedProcfsUKITest(unittest.TestCase):
                 expected[i] = "0" * 64
                 with self.subTest(path=path), self.assertRaisesRegex(ValueError, "embedded ELF mismatch"):
                     verify(uki, *expected, canary)
+            for first, second in ((default.replace(b"=1", b"=0"), maintenance),
+                                  (default, maintenance.replace(b"=1", b"=0"))):
+                uki.write_bytes(osrel + initrd + first + second)
+                with self.assertRaisesRegex(ValueError, "exactly one kvm_amd.nested=1"):
+                    verify(uki, *good, canary)
             uki.write_bytes(osrel.replace(b"1.14.2", b"1.14.1") + initrd)
             with self.assertRaisesRegex(ValueError, "expected Talos v1.14.2"):
                 verify(uki, *good, canary)
