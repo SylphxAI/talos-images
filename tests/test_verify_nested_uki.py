@@ -64,38 +64,68 @@ class RestrictedProcfsUKITest(unittest.TestCase):
 
         verify = runpy.run_path(str(Path(__file__).resolve().parents[1] /
                                     "scripts/verify-restricted-procfs-uki.py"))["verify"]
-        checks = verify.__globals__["checks"]
-        osrel, initrd = b'VERSION_ID="v1.14.1"\0\0', b"compressed initrd"
-        table = {b".osrel": [(0, len(osrel))], b".initrd": [(len(osrel), len(initrd))]}
+        checks = verify.__globals__["STOCK"]
+        osrel, initrd = b'VERSION_ID="v1.14.2"\0\0', b"compressed initrd"
+        table = {b".linux": [(0, 0)], b".osrel": [(0, len(osrel))], b".initrd": [(len(osrel), len(initrd))]}
         ordinary = "usr/local/share/kata-containers/vmlinux.container"
         canary = "usr/local/share/kata-containers/vmlinux.procfs-72.container"
         images = {ordinary: b"stock guest", canary: b"canary guest"}
         good = tuple(hashlib.sha256(images[p]).hexdigest() for p in (ordinary, canary))
 
-        def decompress(args, *, input, stdout, check):
-            self.assertEqual((args, input, check), (["zstd", "-dc"], initrd, True))
+        def decompress(args, *, stdout, check):
+            if args[0] == "unsquashfs":
+                self.assertEqual(Path(args[2]).read_bytes(), b"fake squashfs")
+                stdout.write(images[args[3]])
+                read.append(args[3])
+                return
+            self.assertEqual((args[:2], args[2].read_bytes(), check), (["zstd", "-dc"], initrd, True))
             stdout.write(b"initrd")
             stdout.flush()
 
-        def squashfs(data, layer, extensions):
+        def squashfs(data, layer, extensions, strict):
+            self.assertTrue(strict)
             self.assertEqual(data[:], b"initrd")
-            self.assertEqual(extensions, {"kata-containers": "3.32.0", "stargz-snapshotter": "v0.18.2"})
+            self.assertEqual(extensions, {"kata-containers": "3.32.0", "stargz-snapshotter": "v0.18.2", "gvisor": "20260831.0"})
             layer.write(b"fake squashfs")
 
-        def read_elf(args):
-            self.assertEqual(args[:2], ["unsquashfs", "-cat"])
-            self.assertEqual(Path(args[2]).read_bytes(), b"fake squashfs")
-            return images[args[3]]
+        read = []
 
         with tempfile.TemporaryDirectory() as work, patch.dict(checks["uki_checks"], sections=lambda _: table), \
              patch.dict(checks, extract_kata=squashfs), patch("subprocess.run", side_effect=decompress), \
-             patch("subprocess.check_output", side_effect=read_elf) as read:
+             patch.dict(verify.__globals__, verify_guest=lambda elf, _: self.assertEqual(elf.read_bytes(), images[canary])):
             uki = Path(work) / "installer.efi"
             uki.write_bytes(osrel + initrd)
             verify(uki, *good, canary)
-            self.assertEqual([call.args[0][-1] for call in read.call_args_list], [ordinary, canary])
+            self.assertEqual(read, [ordinary, canary])
             for i, path in enumerate((ordinary, canary)):
                 expected = list(good)
                 expected[i] = "0" * 64
                 with self.subTest(path=path), self.assertRaisesRegex(ValueError, "embedded ELF mismatch"):
                     verify(uki, *expected, canary)
+            uki.write_bytes(osrel.replace(b"1.14.2", b"1.14.1") + initrd)
+            with self.assertRaisesRegex(ValueError, "expected Talos v1.14.2"):
+                verify(uki, *good, canary)
+
+    def test_binds_config_and_release_to_amd64_elf(self):
+        import gzip
+        import tempfile
+        from unittest.mock import patch
+
+        verify = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+                                    "scripts/verify-restricted-procfs-uki.py"))["verify_guest"]
+        config_bytes = b"CONFIG_SCHED_CORE=y\nCONFIG_PROC_CHILDREN=y\n"
+        header = b"\x7fELF\x02\x01" + bytes(10) + b"\x02\x00\x3e\x00"
+        release = b"Linux version 7.2.15-kata-restricted-procfs (build@runner)\0"
+        payload = b"IKCFG_ST" + gzip.compress(config_bytes) + b"IKCFG_ED"
+        with tempfile.TemporaryDirectory() as work, patch("subprocess.run") as run:
+            elf, config = (Path(work) / name for name in ("guest.elf", "kernel.config"))
+            elf.write_bytes(header + release + payload)
+            config.write_bytes(config_bytes)
+            verify(elf, config)
+            self.assertEqual([call.args[0][-2] for call in run.call_args_list], ["verify-config", "symbols"])
+            config.write_bytes(config_bytes.replace(b"=y", b"=n"))
+            with self.assertRaisesRegex(ValueError, "differs from resolved .config"):
+                verify(elf, config)
+            elf.write_bytes(header + release.replace(b"restricted-procfs", b"wrong") + payload)
+            with self.assertRaisesRegex(ValueError, "expected Linux version"):
+                verify(elf, config)
