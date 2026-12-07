@@ -201,16 +201,15 @@ setup() {
     >"$work/merge.log" 2>&1 || {
     echo "config merge failed:" >&2; tail -20 "$work/merge.log" >&2; exit 1; }
   if [ "$profile" = restricted-procfs ]; then
-    scripts/config --set-str LOCALVERSION -kata-restricted-procfs --disable LOCALVERSION_AUTO
+    scripts/config --set-str LOCALVERSION -kata-restricted-procfs --disable LOCALVERSION_AUTO \
+      --enable IKCONFIG --disable IKCONFIG_PROC
   fi
   make olddefconfig
   verify_config
 }
 
 verify_config() {
-  local tree config missing=0 option
-  tree=$(kernel_tree)
-  config=$tree/.config
+  local config=${1:-$(kernel_tree)/.config} missing=0 option
   [ -f "$config" ] || { echo "no $config; run setup first" >&2; exit 1; }
   for option in CONFIG_NET_SCH_PRIO CONFIG_NET_SCH_HTB CONFIG_NET_SCH_NETEM \
                 CONFIG_NET_CLS_ACT CONFIG_NET_ACT_GACT CONFIG_NET_CLS_FLOWER \
@@ -229,12 +228,16 @@ verify_config() {
   fi
   if [ "$profile" = restricted-procfs ]; then
     for option in CONFIG_NAMESPACES CONFIG_USER_NS CONFIG_PID_NS \
-                  CONFIG_NET_NS CONFIG_SECCOMP CONFIG_SECCOMP_FILTER; do
+                  CONFIG_NET_NS CONFIG_SECCOMP CONFIG_SECCOMP_FILTER CONFIG_IKCONFIG; do
       if ! grep -qx "$option=y" "$config"; then
         echo "not built in: $option" >&2
         missing=1
       fi
     done
+    if ! grep -qx '# CONFIG_IKCONFIG_PROC is not set' "$config"; then
+      echo "embedded config must not be exposed in procfs" >&2
+      missing=1
+    fi
     if ! grep -qx 'CONFIG_LOCALVERSION="-kata-restricted-procfs"' "$config"; then
       echo "canary release suffix missing" >&2
       missing=1
@@ -333,7 +336,8 @@ case ${1:-} in
   verify) verify ;;
   canary-release) canary_release ;;
   build) build ;;
+  verify-config) verify_config "${2:?expected config path}" ;;
   symbols) symbols "${2:-}" ;;
   package) package ;;
-  *) echo "usage: $0 setup|build|verify|symbols [vmlinux]|package|canary-release" >&2; exit 2 ;;
+  *) echo "usage: $0 setup|build|verify|verify-config CONFIG|symbols [vmlinux]|package|canary-release" >&2; exit 2 ;;
 esac

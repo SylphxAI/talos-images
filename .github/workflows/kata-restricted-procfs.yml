@@ -1,4 +1,4 @@
-name: Kata restricted procfs canary ELF
+name: Talos v1.14.2 FR-1 restricted procfs canary
 
 on:
   push:
@@ -6,20 +6,24 @@ on:
     paths:
       - '.github/workflows/kata-restricted-procfs.yml'
       - 'guest-kernel/**'
-  workflow_dispatch:
+      - 'scripts/publish-restricted-procfs.sh'
+      - 'scripts/stock-nested-profile.sh'
+      - 'scripts/verify-*-uki.py'
 
 permissions:
   contents: read
 
 jobs:
   build:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'SylphxAI/talos-images' && github.event.repository.visibility == 'public'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       GUEST_KERNEL_PROFILE: restricted-procfs
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Install kernel build dependencies
         run: |
           sudo apt-get update
@@ -45,7 +49,7 @@ jobs:
             printf 'source_revision=%s\nkernel_release=%s\n' "$GITHUB_SHA" "$release" > BUILD
             cat BUILD SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
           )
-      - name: Upload qualification-only artifact (not a Talos installer)
+      - name: Upload verified same-run guest artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: kata-restricted-procfs-elf-${{ github.sha }}-${{ github.run_attempt }}
@@ -54,7 +58,7 @@ jobs:
           retention-days: 7
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'SylphxAI/talos-images'
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -65,6 +69,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Download the exact build-job artifact from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kata-restricted-procfs-elf-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kata-procfs-elf
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
@@ -79,7 +88,12 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-yaml squashfs-tools zstd
-      - name: Publish and pull-verify the isolated DE-1 installer
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/publish-restricted-procfs.sh
+      - name: Publish and pull-verify the isolated FR-1 installer
+        run: bash scripts/publish-restricted-procfs.sh "$RUNNER_TEMP/kata-procfs-elf" "$RUNNER_TEMP/kata-procfs-receipt"
+      - name: Upload source, config and registry readback receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kata-restricted-procfs-installer-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kata-procfs-receipt
+          if-no-files-found: error
+          retention-days: 30
