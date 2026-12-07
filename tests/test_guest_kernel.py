@@ -147,14 +147,15 @@ class GuestKernelTest(unittest.TestCase):
 
     def test_canary_refuses_missing_procfs_capabilities_and_wrong_release(self):
         required = {"CONFIG_PROC_FS", "CONFIG_NAMESPACES", "CONFIG_USER_NS", "CONFIG_PID_NS",
-                    "CONFIG_NET_NS", "CONFIG_SECCOMP", "CONFIG_SECCOMP_FILTER"}
+                    "CONFIG_NET_NS", "CONFIG_SECCOMP", "CONFIG_SECCOMP_FILTER", "CONFIG_IKCONFIG"}
         with tempfile.TemporaryDirectory() as scratch:
             env = {"WORK_DIR": scratch, "GUEST_KERNEL_PROFILE": "restricted-procfs"}
             path = pathlib.Path(scratch) / "src" / "kata-linux-7.2.15-197"
             path.mkdir(parents=True)
             config = path / ".config"
             values = NEEDED.keys() | ALSO.keys() | NESTED | DEPENDENCIES | required
-            good = ('# CONFIG_MODULES is not set\nCONFIG_LOCALVERSION="-kata-restricted-procfs"\n'
+            good = ('# CONFIG_MODULES is not set\n# CONFIG_IKCONFIG_PROC is not set\n'
+                    'CONFIG_LOCALVERSION="-kata-restricted-procfs"\n'
                     + "".join(f"{option}=y\n" for option in sorted(values)))
 
             def run(command, profile=env):
